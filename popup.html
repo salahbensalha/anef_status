@@ -351,6 +351,12 @@
         gap: 12px;
       }
 
+      .settings-row + .settings-row {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid #b7f0d4;
+      }
+
       .settings-title {
         margin: 0;
         color: #064e3b;
@@ -439,6 +445,45 @@
         background: #f97316;
       }
 
+      .rex-panel {
+        margin: 0 0 14px;
+        padding: 14px;
+        border: 1px solid #c8d9ed;
+        border-radius: 8px;
+        background: #ffffff;
+        box-shadow: 0 8px 18px rgba(15, 23, 42, 0.05);
+      }
+
+      .rex-panel[hidden] {
+        display: none;
+      }
+
+      .rex-title {
+        margin: 0;
+        color: #092955;
+        font-size: 13px;
+        font-weight: 900;
+      }
+
+      .rex-text {
+        margin: 8px 0 12px;
+        color: #18345c;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+
+      .rex-copy {
+        min-height: 30px;
+        padding: 0 10px;
+        border: 1px solid #b9d5f2;
+        border-radius: 6px;
+        background: #f7fbff;
+        color: #07376f;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+
       .stats-link {
         display: grid;
         grid-template-columns: 32px 1fr 18px;
@@ -522,7 +567,7 @@
       <header class="topbar">
         <div class="brand">
           <span>ANEF Status</span>
-          <span id="version-pill" class="version">v3.0</span>
+          <span id="version-pill" class="version">v3.5</span>
         </div>
         <div class="toolbar">
           <button id="eye-btn" class="icon-btn" type="button" title="Afficher le code">
@@ -590,6 +635,16 @@
         <section id="settings-panel" class="settings-panel" hidden>
           <div class="settings-row">
             <div>
+              <p class="settings-title">Extension active</p>
+              <p id="extension-detail" class="settings-detail">Le suivi ANEF est actif.</p>
+            </div>
+            <label class="switch" title="Activer ou desactiver l'extension">
+              <input id="extension-toggle" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="settings-row">
+            <div>
               <p class="settings-title">Alertes de suivi</p>
               <p id="alerts-detail" class="settings-detail">Verification automatique activee.</p>
             </div>
@@ -598,6 +653,12 @@
               <span class="slider"></span>
             </label>
           </div>
+        </section>
+
+        <section id="rex-panel" class="rex-panel" hidden aria-live="polite">
+          <p class="rex-title">Mon REX</p>
+          <p id="rex-text" class="rex-text"></p>
+          <button id="rex-copy-btn" class="rex-copy" type="button">Copier le paragraphe</button>
         </section>
 
         <section class="tiles">

@@ -6,12 +6,36 @@ function injectScript(file_path, tag) {
   node.appendChild(script);
 }
 
-// Inject local CryptoJS library
-//injectScript(chrome.runtime.getURL("crypto-js.min.js"), "body");
-injectScript(chrome.runtime.getURL("forge.min.js"), "body");
+function notifyPageExtensionState(enabled) {
+  window.postMessage(
+    {
+      source: "ANF_EXTENSION_CONTROL",
+      enabled,
+    },
+    window.location.origin
+  );
+}
 
-// Inject content.js
-injectScript(chrome.runtime.getURL("content.js"), "body");
+async function injectPageScripts() {
+  const storage = await chrome.storage.local.get(["extensionEnabled"]);
+  if (storage.extensionEnabled === false) {
+    notifyPageExtensionState(false);
+    return;
+  }
+
+  injectScript(chrome.runtime.getURL("forge.min.js"), "body");
+  injectScript(chrome.runtime.getURL("content.js"), "body");
+}
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local" || !changes.extensionEnabled) return;
+
+  const enabled = changes.extensionEnabled.newValue !== false;
+  notifyPageExtensionState(enabled);
+  if (enabled) window.location.reload();
+});
+
+injectPageScripts();
 
 // Bridge page context -> extension service worker for status sync.
 window.addEventListener("message", function (event) {

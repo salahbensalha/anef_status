@@ -1,9 +1,13 @@
 <h1>Installation </h1>
 
-<h2>Nouveautés v3.0</h2>
+<h2>Nouveautés v3.5</h2>
 
 <ul>
-  <li>Version 3.0 du popup ANEF Status.</li>
+  <li>Version 3.5 du popup ANEF Status.</li>
+  <li>Commutateur global dans le menu de l'extension pour activer ou desactiver le suivi, les alertes et la frise ANEF.</li>
+  <li>Durée des etapes affichee en mois calendaires.</li>
+  <li>Bouton Mon REX qui transforme le dernier statut et sa date en paragraphe copiable.</li>
+  <li>Compatibilité avec les statuts ANEF transmis en texte, JSON, Base64 ou Base64URL.</li>
   <li>Suppression du test notification et des notifications navigateur.</li>
   <li>Suppression de l'auto-connexion Impots/FranceConnect et des permissions associees.</li>
   <li>Bouton parametres transforme en reglage Alertes activees/desactivees.</li>
@@ -39,7 +43,7 @@ FR : <a href="https://www.youtube.com/watch?v=WhW91uf_bVI">https://www.youtube.c
 
 AR : <a href="https://www.youtube.com/watch?v=vaitOnjyNFQ">https://www.youtube.com/watch?v=vaitOnjyNFQ</a>
 
-1. Télécharger le <a href="https://github.com/Sal7ono33dd/anef_status/releases/tag/3.0"> fichier ZIP </a> , décompress le zip pour obtenir le dossier
+1. Télécharger le <a href="https://github.com/Sal7ono33dd/anef_status/releases/tag/3.5"> fichier ZIP </a> , décompress le zip pour obtenir le dossier
 
 
 2. Rend-toi sur : chrome://extensions

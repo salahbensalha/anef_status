@@ -1,5 +1,5 @@
 (function () {
-  const EXTENSION_VERSION = "3.0";
+  const EXTENSION_VERSION = "3.5";
 
   const versionPill = document.getElementById("version-pill");
   const statusTitleEl = document.getElementById("status-title");
@@ -19,6 +19,8 @@
   const eyeBtn = document.getElementById("eye-btn");
   const settingsBtn = document.getElementById("settings-btn");
   const settingsPanel = document.getElementById("settings-panel");
+  const extensionToggle = document.getElementById("extension-toggle");
+  const extensionDetailEl = document.getElementById("extension-detail");
   const alertsToggle = document.getElementById("alerts-toggle");
   const alertsDetailEl = document.getElementById("alerts-detail");
   const alertStatusEl = document.getElementById("alert-status");
@@ -26,10 +28,15 @@
   const communityLink = document.getElementById("community-link");
   const footerLink = document.getElementById("footer-link-url");
   const resultEl = document.getElementById("result");
+  const rexPanel = document.getElementById("rex-panel");
+  const rexTextEl = document.getElementById("rex-text");
+  const rexCopyBtn = document.getElementById("rex-copy-btn");
 
   let currentCode = "";
   let codeVisible = true;
   let alertsEnabled = true;
+  let extensionEnabled = true;
+  let currentState = null;
 
   const statusTitles = {
     draft: "Brouillon",
@@ -148,16 +155,59 @@
   function renderAlerts(enabled) {
     alertsEnabled = enabled !== false;
     alertsToggle.checked = alertsEnabled;
-    alertsDetailEl.textContent = alertsEnabled
-      ? "Verification automatique activee toutes les 15 minutes."
-      : "Alertes desactivees. Actualisation manuelle uniquement.";
-    alertsStatusEl.textContent = alertsEnabled
-      ? "Verification auto activee"
-      : "Alertes desactivees";
-    alertStatusEl.classList.toggle("off", !alertsEnabled);
+    const monitoringActive = alertsEnabled && extensionEnabled;
+    alertsDetailEl.textContent = !extensionEnabled
+      ? "Alertes suspendues tant que l'extension est desactivee."
+      : alertsEnabled
+        ? "Verification automatique activee toutes les 15 minutes."
+        : "Alertes desactivees. Actualisation manuelle uniquement.";
+    alertsStatusEl.textContent = !extensionEnabled
+      ? "Extension desactivee"
+      : alertsEnabled
+        ? "Verification auto activee"
+        : "Alertes desactivees";
+    alertStatusEl.classList.toggle("off", !monitoringActive);
+  }
+
+  function renderExtensionEnabled(enabled) {
+    extensionEnabled = enabled !== false;
+    extensionToggle.checked = extensionEnabled;
+    extensionDetailEl.textContent = extensionEnabled
+      ? "Le suivi ANEF, les alertes et la frise sont actifs."
+      : "Le suivi, les alertes et la frise sont desactives.";
+    refreshBtn.disabled = !extensionEnabled;
+    renderAlerts(alertsEnabled);
+  }
+
+  function formatRexDuration(dateValue) {
+    const startDate = new Date(dateValue);
+    if (Number.isNaN(startDate.getTime())) return "";
+
+    const now = new Date();
+    let months =
+      (now.getFullYear() - startDate.getFullYear()) * 12 +
+      now.getMonth() -
+      startDate.getMonth();
+    if (now.getDate() < startDate.getDate()) months--;
+    months = Math.max(0, months);
+    return `${months} mois`;
+  }
+
+  function buildRex(state) {
+    const code = state?.lastKnownStatusCode || "";
+    const title = titleFromState(code, state?.lastKnownStatusDescription || "");
+    const statusDate = state?.lastKnownStatusDate;
+    const dateLabel = compactDate(state?.lastKnownStatusDateLabel || "");
+
+    if (!statusDate || dateLabel === "-") {
+      return `Mon dossier est actuellement a l'etape « ${title} ». La date de debut de cette etape n'est pas encore disponible dans mes donnees locales.`;
+    }
+
+    return `Depuis le ${dateLabel}, mon dossier est a l'etape « ${title} ». Cette etape dure actuellement ${formatRexDuration(statusDate)}. ${descriptionFromState(code, state?.lastKnownStatusDescription || "")}`;
   }
 
   function renderState(state) {
+    currentState = state;
     const code = state.lastKnownStatusCode || "code_non_reconnu";
     const description = state.lastKnownStatusDescription || "";
     const stage = getStageInfo(code);
@@ -178,6 +228,7 @@
     tileEntretienEl.textContent = stage.value >= 6 ? "En cours" : "A venir";
     tileStatutEl.textContent = compactDate(state.lastKnownStatusDateLabel || "-");
     renderAlerts(state.alertsEnabled !== false);
+    renderExtensionEnabled(state.extensionEnabled !== false);
   }
 
   async function loadState({ silent }) {
@@ -196,6 +247,10 @@
   }
 
   async function forceSync() {
+    if (!extensionEnabled) {
+      setResult("Activez l'extension pour actualiser.", "error");
+      return;
+    }
     refreshBtn.disabled = true;
     setResult("Actualisation...");
 
@@ -245,6 +300,45 @@
     }
   }
 
+  async function updateExtensionSetting() {
+    const nextValue = extensionToggle.checked;
+    const previousValue = extensionEnabled;
+    renderExtensionEnabled(nextValue);
+    setResult("Enregistrement des parametres...");
+
+    try {
+      const response = await chrome.runtime.sendMessage({
+        type: "ANF_SET_EXTENSION_ENABLED",
+        payload: { enabled: nextValue },
+      });
+      if (!response?.ok) throw new Error(response?.error || "Echec parametres");
+
+      renderExtensionEnabled(response.settings?.extensionEnabled !== false);
+      setResult(
+        response.settings?.extensionEnabled !== false
+          ? "Extension activee. Rechargez la page ANEF ouverte."
+          : "Extension desactivee.",
+        "ok"
+      );
+    } catch (_error) {
+      renderExtensionEnabled(previousValue);
+      setResult("Parametres impossibles a enregistrer.", "error");
+    }
+  }
+
+  function toggleRex() {
+    const shouldOpen = rexPanel.hasAttribute("hidden");
+    rexPanel.hidden = !shouldOpen;
+    if (shouldOpen) rexTextEl.textContent = buildRex(currentState);
+  }
+
+  function copyRex() {
+    const text = rexTextEl.textContent;
+    if (!text) return;
+    navigator.clipboard?.writeText(text);
+    setResult("Paragraphe REX copie.", "ok");
+  }
+
   function copyCode() {
     if (!currentCode) return;
     navigator.clipboard?.writeText(currentCode);
@@ -290,10 +384,12 @@
   versionPill.textContent = `v${EXTENSION_VERSION}`;
   refreshBtn.addEventListener("click", forceSync);
   settingsBtn.addEventListener("click", toggleSettings);
+  extensionToggle.addEventListener("change", updateExtensionSetting);
   alertsToggle.addEventListener("change", updateAlertsSetting);
   copyBtn.addEventListener("click", copyCode);
   eyeBtn.addEventListener("click", toggleCode);
-  rexBtn.addEventListener("click", () => setResult("Mon REX arrive bientot.", "ok"));
+  rexBtn.addEventListener("click", toggleRex);
+  rexCopyBtn.addEventListener("click", copyRex);
   communityLink.addEventListener("click", openExternalWindow);
   footerLink.addEventListener("click", openExternalWindow);
 

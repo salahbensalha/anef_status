@@ -1,6 +1,8 @@
 ﻿const CONFIG = {
   API_ENDPOINT:
     "https://administration-etrangers-en-france.interieur.gouv.fr/api/anf/dossier-stepper",
+  API_FRISE_ENDPOINT:
+    "https://administration-etrangers-en-france.interieur.gouv.fr/api/anf/usager/dossiers/frise-stepper",
   STATUS_SYNC_ALARM: "anf-status-sync",
   LEGACY_HOURLY_RECAP_ALARM: "anf-hourly-recap",
   LEGACY_DAILY_ALARM: "anf-daily-notification",
@@ -9,6 +11,7 @@
 };
 
 const DEFAULT_ALERTS_ENABLED = true;
+const DEFAULT_EXTENSION_ENABLED = true;
 
 const DB_CONFIG = {
   NAME: "anf_local_status_db",
@@ -21,6 +24,7 @@ const DB_CONFIG = {
 
 const STORAGE_KEYS = [
   "alertsEnabled",
+  "extensionEnabled",
   "lastSyncAt",
   "lastSyncTrigger",
   "lastSyncState",
@@ -94,6 +98,53 @@ function normalizeEncryptedStatus(value) {
   return String(value || "").trim();
 }
 
+// L'API peut renvoyer des drapeaux d'interface separes par "|". Ils ne
+// decrivent pas l'etape du dossier : le code appelle alors frise-stepper,
+// comme l'extension de reference, pour recuperer l'etape officielle.
+function extractPlainStatusCode(value) {
+  const beforeSignature = String(value || "").split("#K#")[0].trim();
+  const tokens = beforeSignature
+    .split("|")
+    .map((token) => token.trim())
+    .filter(Boolean);
+  if (!tokens.length) return "";
+
+  const isStatusToken = (token) => /^[a-z][a-z0-9_.]*$/i.test(token);
+  if (!tokens.every(isStatusToken)) return "";
+
+  return tokens[0].toLowerCase();
+}
+
+async function resolveFlagStatusFromFrise() {
+  try {
+    const response = await fetch(CONFIG.API_FRISE_ENDPOINT, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!response.ok) return null;
+
+    const payload = await response.json();
+    const frise = payload?.data ?? payload;
+    const idActive = Number(frise?.id_active);
+    const typeFrise = String(frise?.type_frise || "").toUpperCase();
+    const isSdanfRoute = [
+      "COMPLET",
+      "DECISION_SDANF_AVANT_SCEC",
+      "DECISION_SDANF_APRES_SCEC",
+    ].includes(typeFrise);
+    if (idActive !== 9 || !isSdanfRoute) return null;
+
+    return {
+      code: "controle_a_affecter",
+      description:
+        "Traitement en cours à la Sous-direction de l'accès à la nationalité française",
+    };
+  } catch (_error) {
+    return null;
+  }
+}
+
 function buildSnapshotId(dossierId) {
   return dossierId ? `dossier:${dossierId}` : "dossier:default";
 }
@@ -148,10 +199,21 @@ function alertsEnabledFromStorage(storage) {
   return storage?.alertsEnabled !== false;
 }
 
+function extensionEnabledFromStorage(storage) {
+  return storage?.extensionEnabled !== false;
+}
+
 async function ensureAlertDefaults() {
-  const storage = await chrome.storage.local.get(["alertsEnabled"]);
+  const storage = await chrome.storage.local.get(["alertsEnabled", "extensionEnabled"]);
+  const defaults = {};
   if (typeof storage.alertsEnabled !== "boolean") {
-    await chrome.storage.local.set({ alertsEnabled: DEFAULT_ALERTS_ENABLED });
+    defaults.alertsEnabled = DEFAULT_ALERTS_ENABLED;
+  }
+  if (typeof storage.extensionEnabled !== "boolean") {
+    defaults.extensionEnabled = DEFAULT_EXTENSION_ENABLED;
+  }
+  if (Object.keys(defaults).length) {
+    await chrome.storage.local.set(defaults);
   }
 }
 
@@ -166,12 +228,29 @@ async function getAlertsEnabled() {
   return alertsEnabledFromStorage(storage);
 }
 
+async function getExtensionEnabled() {
+  const storage = await chrome.storage.local.get(["extensionEnabled"]);
+  return extensionEnabledFromStorage(storage);
+}
+
 async function setAlertsEnabled(enabled) {
   const alertsEnabled = Boolean(enabled);
   await chrome.storage.local.set({ alertsEnabled });
   await ensureAlarms();
   await restoreStatusBadge();
   return { alertsEnabled };
+}
+
+async function setExtensionEnabled(enabled) {
+  const extensionEnabled = Boolean(enabled);
+  await chrome.storage.local.set({ extensionEnabled });
+  await ensureAlarms();
+  if (extensionEnabled) {
+    await restoreStatusBadge();
+  } else {
+    clearBadge();
+  }
+  return { extensionEnabled };
 }
 
 function setStepBadge(code, description, titlePrefix = "Suivi Naturalisation") {
@@ -473,9 +552,22 @@ async function fetchCurrentDossierStatus() {
     throw error;
   }
 
+  const encryptedStatus = String(dossier.statut || "");
+  let statusCode = extractPlainStatusCode(encryptedStatus);
+  let statusDescription = "";
+  if (encryptedStatus.includes("|")) {
+    const friseStatus = await resolveFlagStatusFromFrise();
+    if (friseStatus) {
+      statusCode = friseStatus.code;
+      statusDescription = friseStatus.description;
+    }
+  }
+
   return {
     dossierId: String(dossier.id ?? ""),
-    encryptedStatus: String(dossier.statut || ""),
+    encryptedStatus,
+    statusCode,
+    statusDescription,
     statusDate: String(dossier.date_statut || ""),
   };
 }
@@ -573,6 +665,10 @@ async function processIncomingSnapshot({ incomingSnapshot, trigger, sendChangeNo
 }
 
 async function runSync({ trigger, sendChangeNotification = true }) {
+  if (!(await getExtensionEnabled())) {
+    return { ok: false, disabled: true, error: "Extension desactivee" };
+  }
+
   try {
     const current = await fetchCurrentDossierStatus();
 
@@ -581,8 +677,8 @@ async function runSync({ trigger, sendChangeNotification = true }) {
         dossierId: current.dossierId,
         encryptedStatus: current.encryptedStatus,
         statusDateRaw: current.statusDate,
-        statusCode: "",
-        statusDescription: "",
+        statusCode: current.statusCode,
+        statusDescription: current.statusDescription,
         source: "api",
       },
       trigger,
@@ -638,6 +734,10 @@ async function runSync({ trigger, sendChangeNotification = true }) {
 }
 
 async function handleStatusFromPage(payload) {
+  if (!(await getExtensionEnabled())) {
+    return { ok: false, reason: "extension_disabled" };
+  }
+
   const encryptedStatus = String(payload?.encryptedStatus || "");
   if (!encryptedStatus) {
     return { ok: false, reason: "empty_status" };
@@ -688,6 +788,7 @@ async function getDashboardState() {
     lastNoUpdateAt: storage.lastNoUpdateAt || "",
     lastNoUpdateAtLabel: formatDateTime(storage.lastNoUpdateAt) || "Aucun",
     noUpdateStreak: Number(storage.noUpdateStreak || 0),
+    extensionEnabled: extensionEnabledFromStorage(storage),
     alertsEnabled: alertsEnabledFromStorage(storage),
     lastStatusAlertAt: storage.lastStatusAlertAt || "",
     lastStatusAlertAtLabel: formatDateTime(storage.lastStatusAlertAt) || "Aucun",
@@ -709,7 +810,7 @@ async function getDashboardState() {
 async function ensureAlarms() {
   await ensureAlertDefaults();
 
-  if (await getAlertsEnabled()) {
+  if ((await getExtensionEnabled()) && (await getAlertsEnabled())) {
     chrome.alarms.create(CONFIG.STATUS_SYNC_ALARM, {
       periodInMinutes: CONFIG.STATUS_SYNC_INTERVAL_MINUTES,
     });
@@ -730,6 +831,11 @@ async function ensureAlarms() {
 async function bootExtension(trigger) {
   await cleanupLegacyStorage();
   await ensureAlarms();
+  if (!(await getExtensionEnabled())) {
+    clearBadge();
+    return;
+  }
+
   await restoreStatusBadge();
   if (await getAlertsEnabled()) {
     await runSync({ trigger, sendChangeNotification: false });
@@ -750,8 +856,8 @@ chrome.runtime.onStartup.addListener(() => {
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === CONFIG.STATUS_SYNC_ALARM) {
-    getAlertsEnabled().then((enabled) => {
-      if (enabled) {
+    Promise.all([getExtensionEnabled(), getAlertsEnabled()]).then(([extensionEnabled, alertsEnabled]) => {
+      if (extensionEnabled && alertsEnabled) {
         runSync({ trigger: "periodicStatusSync", sendChangeNotification: true });
       }
     });
@@ -766,6 +872,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const enabled = message?.payload?.enabled === true;
     setAlertsEnabled(enabled)
       .then((settings) => sendResponse({ ok: true, settings }))
+      .catch((error) => {
+        sendResponse({ ok: false, error: error?.message || String(error) });
+      });
+    return true;
+  }
+
+  if (messageType === "ANF_SET_EXTENSION_ENABLED") {
+    const enabled = message?.payload?.enabled === true;
+    setExtensionEnabled(enabled)
+      .then((settings) => sendResponse({ ok: true, settings }))
+      .catch((error) => {
+        sendResponse({ ok: false, error: error?.message || String(error) });
+      });
+    return true;
+  }
+
+  if (messageType === "ANF_GET_EXTENSION_SETTINGS") {
+    getExtensionEnabled()
+      .then((extensionEnabled) => sendResponse({ ok: true, extensionEnabled }))
       .catch((error) => {
         sendResponse({ ok: false, error: error?.message || String(error) });
       });

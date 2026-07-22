@@ -4,14 +4,33 @@
     TAB_NAME: "Demande d'accès à la Nationalité Française",
     API_ENDPOINT:
       "https://administration-etrangers-en-france.interieur.gouv.fr/api/anf/dossier-stepper",
+    API_FRISE_ENDPOINT:
+      "https://administration-etrangers-en-france.interieur.gouv.fr/api/anf/usager/dossiers/frise-stepper",
     API_DOSSIER_ENDPOINT:
       "https://administration-etrangers-en-france.interieur.gouv.fr/api/anf/usager/dossiers/",
     WAIT_TIME: 100,
   };
 
   // Extension version from manifest.json
-  const extensionVersion = "3.0";
+  const extensionVersion = "3.5";
   console.log(`Extension API Naturalisation - Version: ${extensionVersion}`);
+
+  let extensionEnabled = true;
+
+  function removeExtensionUi() {
+    document.getElementById("anf-recreated-tracking-root")?.remove();
+    document.getElementById("anf-recreated-tracking-style")?.remove();
+    document.getElementById("anf-status-style")?.remove();
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window) return;
+    const message = event.data;
+    if (message?.source !== "ANF_EXTENSION_CONTROL") return;
+
+    extensionEnabled = message.enabled !== false;
+    if (!extensionEnabled) removeExtensionUi();
+  });
 
   // Fonction de décryptage dédiée à Kamal : Round 2
   function IamKamal_23071993_v2(encryptedData) {
@@ -29,7 +48,73 @@
         return null;
       }
     };
+
+    // L'API peut renvoyer une liste de drapeaux d'interface separes par "|"
+    // plutot qu'un code d'etape unique. Dans ce cas, l'etape est obtenue via
+    // l'endpoint officiel frise-stepper, pas deduite de ces drapeaux.
+    const extractPlainStatus = function (value) {
+      if (value && typeof value === "object") {
+        const candidates = [
+          value.code,
+          value.statut,
+          value.status,
+          value.value,
+          value.data?.code,
+          value.data?.statut,
+          value.dossier?.code,
+          value.dossier?.statut,
+        ];
+        for (const candidate of candidates) {
+          const status = extractPlainStatus(candidate);
+          if (status) return status;
+        }
+        return "";
+      }
+
+      const rawValue = String(value || "").trim();
+      if (!rawValue) return "";
+
+      const beforeSignature = extractFormData(rawValue).trim();
+      const tokens = beforeSignature
+        .split("|")
+        .map((token) => token.trim())
+        .filter(Boolean);
+
+      const isStatusToken = (token) => /^[a-z][a-z0-9_.]*$/i.test(token);
+      if (tokens.length && tokens.every(isStatusToken)) {
+        return tokens[0].toLowerCase();
+      }
+
+      try {
+        return extractPlainStatus(JSON.parse(beforeSignature));
+      } catch (_error) {
+        return "";
+      }
+    };
+
+    const decodeBase64Status = function (value) {
+      const compactValue = String(value || "").replace(/\s/g, "");
+      if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(compactValue)) return "";
+
+      const unpaddedValue = compactValue
+        .replace(/=+$/, "")
+        .replace(/-/g, "+")
+        .replace(/_/g, "/");
+      const paddingLength = (4 - (unpaddedValue.length % 4)) % 4;
+      return forge.util.decode64(unpaddedValue + "=".repeat(paddingLength));
+    };
+
     try {
+      const rawStatus = String(encryptedData || "").trim();
+      const plainStatus = extractPlainStatus(encryptedData);
+      if (plainStatus) return plainStatus;
+
+      const decodedData = decodeBase64Status(rawStatus);
+      const decodedStatus = extractPlainStatus(decodedData);
+      if (decodedStatus) return decodedStatus;
+
+      if (!decodedData) return null;
+
       var privateKey = forge.pki.decryptRsaPrivateKey(
         rsaKey.privateKeyPem.trim(),
         rsaKey.passphrase
@@ -39,7 +124,12 @@
           "Échec de décryptage de la clé privée. Vérifiez la passphrase."
         );
       }
-      var decodedData = forge.util.decode64(encryptedData);
+
+      const encryptedLength = Math.ceil(privateKey.n.bitLength() / 8);
+      if (decodedData.length !== encryptedLength) {
+        return null;
+      }
+
       var buffer = forge.util.createBuffer(decodedData, "raw");
       var decryptedData = privateKey.decrypt(buffer.getBytes(), "RSA-OAEP", {
         md: forge.md.sha256.create(),
@@ -578,6 +668,41 @@
       return null;
     }
 
+    async function fetchFriseData() {
+      try {
+        const response = await fetch(CONFIG.API_FRISE_ENDPOINT, {
+          credentials: "include",
+          cache: "no-store",
+        });
+        if (!response.ok) return null;
+
+        const payload = await response.json();
+        return payload?.data ?? payload;
+      } catch (_error) {
+        return null;
+      }
+    }
+
+    function resolveFlagStatusFromFrise(friseData) {
+      // The reference extension maps id_active through type_frise. The ninth
+      // point is CAA only on the official SDANF routes; on other routes it
+      // may represent a different step.
+      const idActive = Number(friseData?.id_active);
+      const typeFrise = String(friseData?.type_frise || "").toUpperCase();
+      const isSdanfRoute = [
+        "COMPLET",
+        "DECISION_SDANF_AVANT_SCEC",
+        "DECISION_SDANF_APRES_SCEC",
+      ].includes(typeFrise);
+      if (idActive !== 9 || !isSdanfRoute) return null;
+
+      return {
+        code: "controle_a_affecter",
+        description:
+          "Traitement en cours à la Sous-direction de l'accès à la nationalité française",
+      };
+    }
+
     const tabElement = await waitForElement();
     const hasNativeTrackingTab = Boolean(
       tabElement && tabElement.id !== "anf-recreated-tracking-tab"
@@ -594,6 +719,8 @@
 
     const dossierData = await response.json();
     if (!dossierData?.dossier?.statut) throw new Error("Statut non trouvé");
+
+    const friseData = await fetchFriseData();
 
     const data = {
       dossier: dossierData.dossier,
@@ -708,6 +835,7 @@
         draft: "Dossier en brouillon",
         // 1 Dépôt de la demande
         dossier_depose: "Dossier déposé",
+        demande_en_cours_de_traitement: "Demande en cours de traitement",
         // 2 Examen des pièces en cours
         verification_formelle_a_traiter: "Préfecture : Vérification à traiter",
         verification_formelle_en_cours:
@@ -816,9 +944,18 @@
       dossierStatusCode = "code_non_reconnu";
     }
 
-    const dossierStatus = await getStatusDescription(
+    let dossierStatus = await getStatusDescription(
       String(dossierStatusCode).toLowerCase()
     );
+
+    const hasStatusFlags = String(data.dossier.statut || "").includes("|");
+    const friseStatus = hasStatusFlags
+      ? resolveFlagStatusFromFrise(friseData)
+      : null;
+    if (friseStatus) {
+      dossierStatusCode = friseStatus.code;
+      dossierStatus = friseStatus.description;
+    }
 
     function getStatusVisual(statusCode) {
       const code = String(statusCode || "").toLowerCase();
@@ -999,6 +1136,26 @@
       }
 
       return `il y a ${months} mois`;
+    }
+
+    function formatStepDuration(dateString) {
+      const startDate = new Date(dateString);
+      if (Number.isNaN(startDate.getTime())) return "";
+
+      const now = new Date();
+      let elapsedMonths =
+        (now.getFullYear() - startDate.getFullYear()) * 12 +
+        now.getMonth() -
+        startDate.getMonth();
+      if (now.getDate() < startDate.getDate()) elapsedMonths--;
+      elapsedMonths = Math.max(0, elapsedMonths);
+
+      if (elapsedMonths < 12) return `${elapsedMonths} mois`;
+      const years = Math.floor(elapsedMonths / 12);
+      const months = elapsedMonths % 12;
+      return months
+        ? `${years} ${years === 1 ? "an" : "ans"} et ${months} mois`
+        : `${years} ${years === 1 ? "an" : "ans"}`;
     }
 
     // Formatter la date au format DD/MM/YY HH24hMI
@@ -1396,7 +1553,12 @@
 
       if (isCurrent && stepKey === "traitement_sdanf_1") {
         add(stripStatusPrefix(dossierStatus), "status");
-        add(formatDate(statusDate), "date");
+        add(
+          statusDate
+            ? `Depuis le ${formatDate(statusDate)} - durée : ${formatStepDuration(statusDate)}`
+            : "",
+          "date"
+        );
       }
 
       if (isCurrent && stepKey === "traitement_scec") {
@@ -2151,6 +2313,7 @@
     }
 
     function renderRecreatedTrackingTab() {
+      if (!extensionEnabled) return false;
       injectRecreatedTrackingCss();
 
       let panel = document.getElementById("anf-recreated-tracking-panel");
